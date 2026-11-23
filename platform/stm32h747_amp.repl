@@ -19,7 +19,7 @@ nvic: @ sysbus new Bus.BusPointRegistration { address: 0xE000E000; cpu: cpu }
 //    registers such as VTOR and CFSR, so each core needs its own).
 nvic1: IRQControllers.NVIC @ sysbus new Bus.BusPointRegistration { address: 0xE000E000; cpu: cpu1 }
     priorityMask: 0xF0
-    systickFrequency: 240000000
+    systickFrequency: 64000000
     IRQ -> cpu1@0
 
 cpu1: CPU.CortexM @ sysbus
@@ -38,3 +38,7 @@ cpu1: CPU.CortexM @ sysbus
 // 3. Map the 288 KB D2 SRAM alias (0x10000000 - 0x10047FFF) required by the M4 linker script
 sramD2Alias: Memory.MappedMemory @ sysbus 0x10000000
     size: 0x48000
+// 4. Clocks. SystemClock_Config() selects HSI (64 MHz) as SYSCLK, so the RCC model drives the M7's SysTick at 64 MHz.
+//    The DWT keeps the 250 MHz of the stock file unless it is overridden (Renode 1.17.0 cannot wire it to the RCC).
+dwt:
+    frequency: 64000000

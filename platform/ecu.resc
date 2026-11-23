@@ -1,0 +1,21 @@
+:name: STM32H747 AMP (Cortex-M7 + Cortex-M4), headless
+# Run Renode from the repository root: paths below are relative to it.
+$repl   ?= @platform/stm32h747_amp.repl
+$m7_elf ?= @CM7/build/DualCor_Test_CM7.elf
+$m4_elf ?= @CM4/build/DualCor_Test_CM4.elf
+$mips   ?= 64
+
+mach create "stm32h747"
+machine LoadPlatformDescription $repl
+machine SetSerialExecution True
+
+sysbus.cpu  PerformanceInMips $mips
+sysbus.cpu1 PerformanceInMips $mips
+
+sysbus LoadELF $m7_elf false sysbus.cpu
+sysbus LoadELF $m4_elf false sysbus.cpu1
+
+sysbus.cpu VectorTableOffset 0x08000000
+sysbus.cpu1 VectorTableOffset 0x08100000
+sysbus.cpu1 SP `sysbus ReadDoubleWord 0x08100000`
+sysbus.cpu1 PC `sysbus ReadDoubleWord 0x08100004`

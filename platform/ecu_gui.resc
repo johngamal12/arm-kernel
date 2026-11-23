@@ -1,0 +1,20 @@
+:name: STM32H747 AMP with terminal windows (interactive use)
+include @platform/ecu.resc
+logFile @renode_amp.log
+# After a fault: type  pause  then  runMacro $m4_state
+macro m4_state
+"""
+    echo "--- M4 state ---"
+    sysbus.cpu1 PC
+    sysbus.cpu1 SP
+    echo "VTOR, CFSR (bit 17 = INVSTATE), HFSR as the M4 sees them:"
+    sysbus ReadDoubleWord 0xE000ED08 sysbus.cpu1
+    sysbus ReadDoubleWord 0xE000ED28 sysbus.cpu1
+    sysbus ReadDoubleWord 0xE000ED2C sysbus.cpu1
+    echo "Shared flag at 0x30040000 (0xC0DEB007 means the M7 wrote it):"
+    sysbus ReadDoubleWord 0x30040000 sysbus.cpu1
+"""
+
+showAnalyzer sysbus.usart1
+showAnalyzer sysbus.usart2
+start
