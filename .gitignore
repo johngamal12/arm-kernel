@@ -1,2 +1,7 @@
 build/
 *.log
+*.log*
+log.html
+report.html
+robot_output.xml
+snapshots/

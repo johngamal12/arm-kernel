@@ -60,6 +60,12 @@ volatile uint32_t g_ticks = 0;
 volatile uint32_t g_cyc = 0;
 FDCAN_TxHeaderTypeDef TxHeader;
 uint8_t TxData[8] = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08};
+FDCAN_RxHeaderTypeDef RxHeader;
+uint8_t RxData[8];
+volatile uint32_t g_can_tx_count = 0;   /* frames sent: the bridge uses this as its frame counter */
+volatile uint32_t g_rx_count = 0;       /* frames received */
+volatile uint32_t g_rx_id = 0;
+volatile uint8_t g_rx_data[8];
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -165,21 +171,39 @@ Error_Handler();
   // Enable the DWT cycle counter
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CTRL |= 1;
-  
+
+  /* CAN: accept every frame into RX FIFO 0, start the controller, fill in the TX header (classic CAN, DLC 4) */
+  HAL_FDCAN_ConfigGlobalFilter(&hfdcan1, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE);
+  HAL_FDCAN_Start(&hfdcan1);
+  TxHeader.Identifier = 0x200;
+  TxHeader.IdType = FDCAN_STANDARD_ID;
+  TxHeader.TxFrameType = FDCAN_DATA_FRAME;
+  TxHeader.DataLength = FDCAN_DLC_BYTES_4;
+  TxHeader.ErrorStateIndicator = FDCAN_ESI_ACTIVE;
+  TxHeader.BitRateSwitch = FDCAN_BRS_OFF;
+  TxHeader.FDFormat = FDCAN_CLASSIC_CAN;
+  TxHeader.TxEventFifoControl = FDCAN_NO_TX_EVENTS;
+  TxHeader.MessageMarker = 0;
+  uint32_t last_tx = 0;
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    // Check if the hardware actually accepts the frame
-    if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData) == HAL_OK) {
-        HAL_UART_Transmit(&huart1, (uint8_t *)"CAN Frame Sent!\r\n", 17, 1000);
-    } else {
-        HAL_UART_Transmit(&huart1, (uint8_t *)"CAN TX ERROR!\r\n", 15, 1000);
+    if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0 &&
+        HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK) {
+      g_rx_id = RxHeader.Identifier;
+      for (int i = 0; i < 8; i++) g_rx_data[i] = RxData[i];
+      g_rx_count++;
     }
-    
-    HAL_Delay(1000);
+    if ((uint32_t)(g_ticks - last_tx) >= 1000U) {            /* every 100 ms at the 10 kHz probe tick */
+      last_tx = g_ticks;
+      TxData[0] = (uint8_t)(g_can_tx_count >> 24); TxData[1] = (uint8_t)(g_can_tx_count >> 16);
+      TxData[2] = (uint8_t)(g_can_tx_count >> 8);  TxData[3] = (uint8_t)g_can_tx_count;
+      if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData) == HAL_OK) g_can_tx_count++;
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
