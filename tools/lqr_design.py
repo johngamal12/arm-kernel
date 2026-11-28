@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Cart-pole model, linearisation and discrete LQR (PLN-1, CTL-1).  Single source of truth for the plant model.
+
+    python tools/lqr_design.py                        print poles, gains and a 0.1 rad step response
+    python tools/lqr_design.py --emit-header          write CM7/Core/Inc/ctrl_gains.h from the model
+    python tools/lqr_design.py --emit-header --out X  write the header to X
+
+State s = (theta [rad], theta_dot [rad/s], x [m], x_dot [m/s]); theta > 0 means the pole leans towards +x.
+Control law: F [N] = -(K . s).  Pole = uniform rod: inertia about its centre of mass I = m*l^2/3.
+Nonlinear model (pole length 2*l, centre of mass at l):
+    (M+m) x'' + b x' + m l (theta'' cos(theta) - theta'^2 sin(theta)) = F
+    (I + m l^2) theta'' + m l x'' cos(theta) - m g l sin(theta)       = 0
+"""
+import argparse
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from scipy.linalg import expm, solve_discrete_are
+
+G = 9.81
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_HEADER = ROOT / "CM7" / "Core" / "Inc" / "ctrl_gains.h"
+
+
+@dataclass(frozen=True)
+class Params:
+    cart_mass: float = 1.0        # M [kg]
+    pole_mass: float = 0.1        # m [kg]
+    pole_com: float = 0.5         # l: pivot to centre of mass [m]
+    cart_friction: float = 0.1    # b [N s/m]
+    force_limit: float = 20.0     # [N]
+    track_limit: float = 1.0      # +/- [m]
+
+    @property
+    def pole_inertia(self):       # I about the centre of mass (uniform rod)
+        return self.pole_mass * self.pole_com ** 2 / 3.0
+
+
+Q_DEFAULT = (100.0, 1.0, 10.0, 1.0)
+R_DEFAULT = 0.1
+DT_DEFAULT = 1e-3
+
+
+def derivatives(s, force, p=Params()):
+    """Nonlinear dynamics, plain floats (fast). Returns (theta_dot, theta_ddot, x_dot, x_ddot)."""
+    theta, theta_dot, _, x_dot = s
+    m, l = p.pole_mass, p.pole_com
+    sin_t, cos_t = math.sin(theta), math.cos(theta)
+    a = p.cart_mass + m
+    c = m * l * cos_t
+    d = p.pole_inertia + m * l * l
+    r1 = force - p.cart_friction * x_dot + m * l * theta_dot * theta_dot * sin_t
+    r2 = m * G * l * sin_t
+    det = a * d - c * c
+    return (theta_dot, (a * r2 - c * r1) / det, x_dot, (d * r1 - c * r2) / det)
+
+
+def rk4_step(s, force, dt, p=Params()):
+    k1 = derivatives(s, force, p)
+    k2 = derivatives(tuple(si + 0.5 * dt * ki for si, ki in zip(s, k1)), force, p)
+    k3 = derivatives(tuple(si + 0.5 * dt * ki for si, ki in zip(s, k2)), force, p)
+    k4 = derivatives(tuple(si + dt * ki for si, ki in zip(s, k3)), force, p)
+    return tuple(si + dt / 6.0 * (a + 2 * b + 2 * c + d) for si, a, b, c, d in zip(s, k1, k2, k3, k4))
+
+
+def linearise(p=Params()):
+    """Continuous A (4x4), B (4x1) about the upright equilibrium, same state order as derivatives()."""
+    M, m, l, b, I = p.cart_mass, p.pole_mass, p.pole_com, p.cart_friction, p.pole_inertia
+    q = I * (M + m) + M * m * l * l
+    A = np.array([[0, 1, 0, 0],
+                  [m * G * l * (M + m) / q, 0, 0, m * l * b / q],
+                  [0, 0, 0, 1],
+                  [-m * m * G * l * l / q, 0, 0, -(I + m * l * l) * b / q]])
+    B = np.array([[0], [-m * l / q], [0], [(I + m * l * l) / q]])
+    return A, B
+
+
+def discretise(A, B, dt):
+    """Exact zero-order-hold discretisation."""
+    n = A.shape[0]
+    E = expm(np.block([[A, B], [np.zeros((1, n + 1))]]) * dt)
+    return E[:n, :n], E[:n, n:]
+
+
+def lqr_discrete(Ad, Bd, Q, R):
+    P = solve_discrete_are(Ad, Bd, Q, R)
+    return np.linalg.solve(R + Bd.T @ P @ Bd, Bd.T @ P @ Ad)
+
+
+@dataclass
+class Design:
+    params: Params
+    q: tuple
+    r: float
+    dt: float
+    A: np.ndarray
+    B: np.ndarray
+    K: np.ndarray                 # shape (4,)
+    open_loop_poles: np.ndarray
+
+
+def design(p=Params(), q=Q_DEFAULT, r=R_DEFAULT, dt=DT_DEFAULT):
+    A, B = linearise(p)
+    Ad, Bd = discretise(A, B, dt)
+    K = lqr_discrete(Ad, Bd, np.diag(q), np.array([[r]]))[0]
+    return Design(p, tuple(q), r, dt, A, B, K, np.sort(np.linalg.eigvals(A).real))
+
+
+def step_response(d, theta0=0.1, seconds=3.0, band=0.1):
+    """Nonlinear plant, ideal sensors, no delay, controller at d.dt. Returns a dict of numbers.
+    settle_s = the last time |theta| is outside band*theta0 (default 10%, i.e. 0.01 rad for a 0.1 rad start)."""
+    K = tuple(float(v) for v in d.K)
+    s, n = (theta0, 0.0, 0.0, 0.0), int(round(seconds / d.dt))
+    peak_f = peak_x = 0.0
+    last_out = 0
+    lim = d.params.force_limit
+    for k in range(n):
+        f = -sum(ki * si for ki, si in zip(K, s))
+        f = max(-lim, min(lim, f))
+        s = rk4_step(s, f, d.dt, d.params)
+        peak_f, peak_x = max(peak_f, abs(f)), max(peak_x, abs(s[2]))
+        if abs(s[0]) > band * theta0:
+            last_out = k + 1
+    return {"peak_force_N": peak_f, "peak_cart_m": peak_x, "settle_s": last_out * d.dt, "final": s}
+
+
+def _cfloat(v):
+    s = f"{v:.9g}"
+    if not any(ch in s for ch in ".en"):
+        s += ".0"
+    return s + "f"
+
+
+def header_text(d):
+    p = d.params
+    return f"""/* Generated by tools/lqr_design.py --emit-header. Do not edit by hand. */
+#ifndef CTRL_GAINS_H
+#define CTRL_GAINS_H
+
+/* Discrete LQR, ZOH at {d.dt * 1e3:g} ms, Q = diag({", ".join(f"{v:g}" for v in d.q)}), R = {d.r:g}.
+ * Plant: M = {p.cart_mass:g} kg, m = {p.pole_mass:g} kg, l = {p.pole_com:g} m, b = {p.cart_friction:g} N s/m.
+ * State s = {{theta [rad], theta_dot [rad/s], x [m], x_dot [m/s]}}, theta > 0 leans towards +x.
+ * Control law: F [N] = -(K[0]*s[0] + K[1]*s[1] + K[2]*s[2] + K[3]*s[3]), then clamp to +/- CTRL_FORCE_LIMIT_N. */
+#define CTRL_DT_S {_cfloat(d.dt)}
+#define CTRL_FORCE_LIMIT_N {_cfloat(p.force_limit)}
+static const float CTRL_K[4] = {{ {", ".join(_cfloat(v) for v in d.K)} }};
+
+#endif /* CTRL_GAINS_H */
+"""
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--emit-header", action="store_true", help="write ctrl_gains.h")
+    ap.add_argument("--out", type=Path, default=DEFAULT_HEADER, help=f"header path (default {DEFAULT_HEADER.relative_to(ROOT)})")
+    a = ap.parse_args(argv)
+    d = design()
+    print("open-loop poles [1/s]:", np.array2string(d.open_loop_poles, precision=3))
+    print("K =", np.array2string(d.K, precision=4), " (F = -K.s)")
+    r = step_response(d)
+    print(f"0.1 rad start: |theta| within 0.01 rad after {r['settle_s']:.2f} s, peak force {r['peak_force_N']:.2f} N, peak cart excursion {r['peak_cart_m']:.3f} m")
+    if a.emit_header:
+        a.out.parent.mkdir(parents=True, exist_ok=True)
+        a.out.write_text(header_text(d), encoding="utf-8", newline="\n")
+        print("wrote", a.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
