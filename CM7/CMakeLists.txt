@@ -48,6 +48,12 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
 )
 
+# Phase 1: plain-loop reference controller (P1.8). Configure with -DECU_REF_LOOP=OFF to build the P1.7 CAN probe instead.
+option(ECU_REF_LOOP "Phase 1 reference controller instead of the CAN probe" ON)
+if(ECU_REF_LOOP)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ECU_REF_LOOP)
+endif()
+
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
@@ -59,6 +65,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    Core/Src/ecu_ref.c
+    Core/Src/ecu_ref_ctrl.c
 )
 
 # Link directories setup

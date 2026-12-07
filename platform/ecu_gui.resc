@@ -1,6 +1,6 @@
 :name: STM32H747 AMP with terminal windows (interactive use)
 include @platform/ecu.resc
-logFile @renode_amp.log
+# logFile @renode_amp.log
 # After a fault: type  pause  then  runMacro $m4_state
 macro m4_state
 """

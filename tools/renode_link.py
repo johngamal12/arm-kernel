@@ -73,6 +73,9 @@ class Renode:
     def run_for(self, seconds):
         self.cmd(f'emulation RunFor "{seconds}"')
 
+    def run_for_us(self, n):
+        self.cmd(f'emulation RunFor "{n/1e6:.6f}"')
+
     def read_u32(self, addr):
         out = self.cmd(f"sysbus ReadDoubleWord 0x{addr:08x}")
         m = re.search(r"0x([0-9A-Fa-f]{8})", out)

@@ -24,6 +24,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "ecu_ref.h"
 
 /* USER CODE END Includes */
 
@@ -186,12 +187,18 @@ Error_Handler();
   TxHeader.MessageMarker = 0;
   uint32_t last_tx = 0;
 
+#ifdef ECU_REF_LOOP
+  ecu_ref_init();
+#endif
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+#ifdef ECU_REF_LOOP
+    ecu_ref_poll();
+#else
     if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0 &&
         HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK) {
       g_rx_id = RxHeader.Identifier;
@@ -204,6 +211,7 @@ Error_Handler();
       TxData[2] = (uint8_t)(g_can_tx_count >> 8);  TxData[3] = (uint8_t)g_can_tx_count;
       if (HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &TxHeader, TxData) == HAL_OK) g_can_tx_count++;
     }
+#endif
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
