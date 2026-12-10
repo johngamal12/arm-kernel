@@ -198,6 +198,7 @@ Error_Handler();
   {
 #ifdef ECU_REF_LOOP
     ecu_ref_poll();
+    __WFI();
 #else
     if (HAL_FDCAN_GetRxFifoFillLevel(&hfdcan1, FDCAN_RX_FIFO0) > 0 &&
         HAL_FDCAN_GetRxMessage(&hfdcan1, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK) {

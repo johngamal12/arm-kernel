@@ -1,5 +1,10 @@
-﻿# Phase 1 Evidence
+# Phase 1 Evidence (5 s & 1 s Closed-Loop HIL Runs)
 
-## P1.6 Round-Trip Sub-Step Timing
-- Result: `run 4.27 ms, read 1.31 ms, drain 0.08 ms, sub-step 5.66 ms (budget 3 ms)`
-- Decision (`SYN-2`): Sub-step round-trip exceeds 3.00 ms; bridge loop will use **250 µs sub-steps** (4 sub-steps per 1 ms plant step, yielding 22.64 ms wall-clock per 1 ms simulated, within `NFR-3 <= 30`).
+- 5 s Run: py -m sim.bridge --ecu renode --renode C:\renode\renode_1.17.0-portable\renode.exe --seconds 5 --out build\bridge1
+- 1 s Post-WFI Run: py -m sim.bridge --ecu renode --renode C:\renode\renode_1.17.0-portable\renode.exe --seconds 1 --counter-every 4 --out build\b1
+- Result: BRIDGE: ALL CHECKS PASSED
+- Control (CTL-2): PASS - max |theta| = 0.0500 rad, max |x| = 0.074 m, max force = 3.95 N
+- Latency: min 595 us, max 595 us, mean 595.0 us
+- Clock audit: PASS (g_ticks = 50001 / 50000 on 5 s; 9998 / 10000 on 1 s)
+- ECU counters: ref_rx_frames = 5000 (5 s) / 1000 (1 s), ref_rx_ignored = 0, ref_tx_errors = 0, checksum_errors = 0, alive_errors = 0
+- Wall clock: 686.8 s for 5 s pre-WFI (ratio 137.4); 91.9 s for 1 s post-WFI with --counter-every 4 (ratio 91.9)
