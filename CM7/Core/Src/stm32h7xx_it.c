@@ -22,6 +22,9 @@
 #include "stm32h7xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#ifdef KERNEL_PORT
+#include "kport.h"
+#endif
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -143,6 +146,7 @@ void UsageFault_Handler(void)
 /**
   * @brief This function handles System service call via SWI instruction.
   */
+#ifndef KERNEL_PORT
 void SVC_Handler(void)
 {
   /* USER CODE BEGIN SVCall_IRQn 0 */
@@ -152,6 +156,7 @@ void SVC_Handler(void)
 
   /* USER CODE END SVCall_IRQn 1 */
 }
+#endif /* KERNEL_PORT: SVC_Handler comes from kernel/port/m7/port.cpp */
 
 /**
   * @brief This function handles Debug monitor.
@@ -169,6 +174,7 @@ void DebugMon_Handler(void)
 /**
   * @brief This function handles Pendable request for system service.
   */
+#ifndef KERNEL_PORT
 void PendSV_Handler(void)
 {
   /* USER CODE BEGIN PendSV_IRQn 0 */
@@ -178,6 +184,7 @@ void PendSV_Handler(void)
 
   /* USER CODE END PendSV_IRQn 1 */
 }
+#endif /* KERNEL_PORT: PendSV_Handler comes from kernel/port/m7/port.cpp */
 
 /**
   * @brief This function handles System tick timer.
@@ -187,6 +194,9 @@ void SysTick_Handler(void)
   /* USER CODE BEGIN SysTick_IRQn 0 */
   g_ticks++;
   g_cyc = DWT->CYCCNT;
+#ifdef KERNEL_PORT
+  kport_systick();                       /* 10 kHz heartbeat of the kernel (no effect until a kernel variant is selected) */
+#endif
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */

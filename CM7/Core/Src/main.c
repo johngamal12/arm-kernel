@@ -25,6 +25,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ecu_ref.h"
+#ifdef KERNEL_PORT
+#include "kport.h"
+#endif
 
 /* USER CODE END Includes */
 
@@ -189,6 +192,11 @@ Error_Handler();
 
 #ifdef ECU_REF_LOOP
   ecu_ref_init();
+#endif
+#ifdef KERNEL_PORT
+  if (kport_selected()) {
+    kport_boot();                        /* does not return: the kernel takes over (P2.6 to P2.12) */
+  }
 #endif
   /* USER CODE END 2 */
 

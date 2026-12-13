@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One command per phase, any OS:   python tools/run_all.py phase0|can [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
+"""One command per phase, any OS:   python tools/run_all.py phase0|can|p2|p4 [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
 Replaces tools/run_all.sh (bash). Run it from anywhere; it works from the repository root."""
 import argparse, shutil, subprocess, sys
 from pathlib import Path
@@ -51,16 +51,54 @@ def can(a):
     sh(cmd)
 
 
+def p2(a):
+    """Phase 2 on the target: host tests, build both cores, then the FPU / negative-control / EDF-order checks in Renode."""
+    print("== kernel host tests")
+    sh([sys.executable, str(ROOT / "tools" / "run_host_tests.py")])
+    if not a.skip_build:
+        if not shutil.which("cmake"):
+            sys.exit("cmake not found; install CMake and Ninja or use --skip-build.")
+        sh(["cmake", "--preset", "Debug"])
+        sh(["cmake", "--build", "--preset", "Debug"])
+    print("== kernel on the M7 in Renode")
+    cmd = [sys.executable, str(ROOT / "tools" / "kernel_check.py"), "p2"]
+    for flag in ("renode", "nm"):
+        v = getattr(a, flag)
+        if v:
+            cmd += [f"--{flag}", v]
+    if a.write_evidence:
+        cmd.append("--write-evidence")
+    sh(cmd)
+
+
+def p4(a):
+    """Phase 4: the closed loop (Python plant, CAN gateway, lock-step) with the control task running under the kernel.
+    Builds, then runs the bridge twice with the same seed and compares the output files (AC-5), with the background CAN traffic on."""
+    if not a.skip_build:
+        if not shutil.which("cmake"):
+            sys.exit("cmake not found; install CMake and Ninja or use --skip-build.")
+        sh(["cmake", "--preset", "Debug"])
+        sh(["cmake", "--build", "--preset", "Debug"])
+    cmd = [sys.executable, "-m", "sim.bridge", "--ecu", "renode", "--kernel", "3", "--background", "--max-ecu-us", "2000",
+           "--seconds", str(a.seconds), "--repeat", "2", "--out", str(ROOT / "build" / "phase4")]
+    for flag in ("renode", "nm"):
+        v = getattr(a, flag)
+        if v:
+            cmd += [f"--{flag}", v]
+    sh(cmd)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can"])
+    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can", "p2", "p4"])
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--renode")
     ap.add_argument("--nm")
     ap.add_argument("--ratio", action="store_true")
     ap.add_argument("--write-evidence", action="store_true")
+    ap.add_argument("--seconds", type=float, default=20.0, help="p4: emulated seconds per run (default 20)")
     a = ap.parse_args()
-    {"phase0": phase0, "can": can}[a.phase](a)
+    {"phase0": phase0, "can": can, "p2": p2, "p4": p4}[a.phase](a)
 
 
 if __name__ == "__main__":

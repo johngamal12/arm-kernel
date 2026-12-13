@@ -128,6 +128,37 @@ class CanGatewayClient:
             frames.append((int(parts[1]), int(parts[2], 16), parts[3] == "1", bytes.fromhex(parts[4]) if len(parts) > 4 else b""))
         return frames
 
+    # ---- lock-step mode (see the SYNC command in platform/CanGateway.cs) -------------------------------------------
+    def sync_start(self, period_us):
+        """Ask the gateway to pause the emulation every period_us of virtual time. Then start Renode with the monitor command 'start'."""
+        r = self._req(f"SYNC {int(period_us)}")
+        if r != "OK":
+            raise RuntimeError(f"gateway refused lock-step mode: {r}")
+
+    def sync_tick(self):
+        """Block until the next tick: returns (virtual_time_us, frames sent by the firmware since the previous tick)."""
+        head = self.f.readline().split()                    # TICK <t_us> <n>
+        if len(head) != 3 or head[0] != "TICK":
+            raise RuntimeError(f"unexpected lock-step message: {head}")
+        frames = []
+        for _ in range(int(head[2])):
+            parts = self.f.readline().split()
+            frames.append((int(parts[1]), int(parts[2], 16), parts[3] == "1", bytes.fromhex(parts[4]) if len(parts) > 4 else b""))
+        return int(head[1]), frames
+
+    def sync_go(self, inject=()):
+        """Deliver frames (can_id, data, extended) to the machine at this tick and let it run to the next tick."""
+        out = "".join(f"INJ {i:X} {1 if e else 0} {bytes(d).hex()}\n" for i, d, e in inject) + "GO\n"
+        self.f.write(out)
+        self.f.flush()
+
+    def sync_stop(self):
+        self.f.write("STOP\n")
+        self.f.flush()
+        r = self.f.readline().strip()
+        if r != "OK":
+            raise RuntimeError(f"unexpected reply to STOP: {r}")
+
     def close(self):
         try:
             self._req("QUIT")

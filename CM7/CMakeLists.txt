@@ -55,7 +55,7 @@ if(ECU_REF_LOOP)
 endif()
 
 # Enable CMake support for ASM and C languages
-enable_language(C ASM)
+enable_language(C CXX ASM)
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
@@ -68,6 +68,33 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/ecu_ref.c
     Core/Src/ecu_ref_ctrl.c
 )
+
+# The kernel (kernel/src, C++17, no heap/exceptions/RTTI) and its Cortex-M7 port (kernel/port/m7). Nothing runs until the
+# selector word asks for a kernel variant (kernel/port/m7/kport.h), so the Phase 1 firmware behaves as before.
+option(KERNEL_PORT "Link the kernel and its M7 port" ON)
+if(KERNEL_PORT)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE KERNEL_PORT)
+    target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/port/m7
+    )
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/src/kernel.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/src/edf.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/port/m7/port.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/port/m7/demos.cpp
+    )
+    # The Debug preset builds with -O0, which makes the 10 kHz heartbeat cost about 11 per cent of the CPU. The kernel and its port
+    # are always optimised (-O2); the debug information (-g3) stays.
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/src/kernel.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/src/edf.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/port/m7/port.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../kernel/port/m7/demos.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/ecu_ref.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/ecu_ref_ctrl.c
+        PROPERTIES COMPILE_OPTIONS "-O2")
+endif()
 
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
