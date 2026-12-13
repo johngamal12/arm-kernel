@@ -51,6 +51,7 @@ class BridgeConfig:
     push_period_s: float = PUSH_PERIOD_S
     push_len_s: float = PUSH_LEN_S
     background: bool = False               # add the roadmap's background frames (0x300 to 0x600) from the bridge
+    warmup_samples: int = 0                # the first N samples are not held to the ECU answer limit (start-up lag of a kernel run)
     max_ecu_us: int = 0                    # 0: the ECU must answer within one sub-step; a kernel run may need more (its tick is 100 us)
     counter_every: int = 1                 # compare the frame counter every N sub-steps (cumulative, so nothing is missed)
     plant: CartPoleConfig = field(default_factory=CartPoleConfig)
@@ -215,11 +216,11 @@ def check_delays(result):
     per direction. Returns a list of problems (empty = pass)."""
     sub = result.cfg.substep_us
     problems = []
-    for step, t_sample, bus_sensor, inject_wait, ecu_us, bus_act, total in result.delay_rows:
+    for n, (step, t_sample, bus_sensor, inject_wait, ecu_us, bus_act, total) in enumerate(result.delay_rows):
         if not 0 <= inject_wait < sub:
             problems.append(f"sample {step}: waited {inject_wait} us to be handed to the ECU (limit {sub})")
         limit = result.cfg.max_ecu_us or sub
-        if not 0 <= ecu_us <= limit:
+        if n >= result.cfg.warmup_samples and not 0 <= ecu_us <= limit:
             problems.append(f"sample {step}: the ECU took {ecu_us} us to answer (limit {limit})")
         if total != bus_sensor + inject_wait + ecu_us + bus_act:
             problems.append(f"sample {step}: delay components do not add up")
@@ -255,11 +256,12 @@ def main(argv=None):
     ap.add_argument("--counter-every", type=int, default=1, help="check the frame counter every N sub-steps")
     ap.add_argument("--no-lockstep", action="store_true", help="step Renode with 'emulation RunFor' per sub-step (slow: ratio 90 to 140) instead of the gateway's lock-step ticks")
     ap.add_argument("--kernel", type=int, default=None, metavar="DEMO", help="run the kernel variant of the firmware (3 = control loop under the kernel, Phase 4)")
+    ap.add_argument("--warmup-samples", type=int, default=0, help="the first N samples may exceed the ECU answer limit (kernel start-up)")
     ap.add_argument("--max-ecu-us", type=int, default=0, help="allowed ECU answer time in us (default: one sub-step)")
     ap.add_argument("--out", default="build/bridge", help="output folder (with --repeat: one sub-folder per run)")
     ap.add_argument("--repeat", type=int, default=1, help="run N times with the same seed and compare the files (AC-5)")
     a = ap.parse_args(argv)
-    cfg = BridgeConfig(seconds=a.seconds, seed=a.seed, substep_us=a.substep, apply_at=a.apply, push_n=a.push, max_ecu_us=a.max_ecu_us,
+    cfg = BridgeConfig(seconds=a.seconds, seed=a.seed, substep_us=a.substep, apply_at=a.apply, push_n=a.push, max_ecu_us=a.max_ecu_us, warmup_samples=a.warmup_samples,
                        background=a.background, counter_every=a.counter_every)
     hashes, ok = [], True
     for i in range(a.repeat):

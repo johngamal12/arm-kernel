@@ -79,7 +79,7 @@ def p4(a):
             sys.exit("cmake not found; install CMake and Ninja or use --skip-build.")
         sh(["cmake", "--preset", "Debug"])
         sh(["cmake", "--build", "--preset", "Debug"])
-    cmd = [sys.executable, "-m", "sim.bridge", "--ecu", "renode", "--kernel", "3", "--background", "--max-ecu-us", "2000",
+    cmd = [sys.executable, "-m", "sim.bridge", "--ecu", "renode", "--kernel", "3", "--background", "--warmup-samples", "3",
            "--seconds", str(a.seconds), "--repeat", "2", "--out", str(ROOT / "build" / "phase4")]
     for flag in ("renode", "nm"):
         v = getattr(a, flag)

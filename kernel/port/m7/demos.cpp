@@ -200,8 +200,12 @@ void tlm_entry() {
 // control jobs and of the receive interrupts is charged to whichever task runs when the clock next moves. The load tasks therefore get
 // about 50 per cent margin on their budget (tlm: 2300 us for 1500 us of work). The Baker admission test still passes (U = 0.96).
 bool setup_control(rtk::Kernel& k) {
-  rtk::TaskSpec c;                                  // sporadic: released by the receive interrupt, at most once per millisecond
-  c.period_us = 1000; c.deadline_us = 1000; c.budget_us = 300; c.sporadic = true; c.crit = rtk::Criticality::Hi;
+  // The sensor frame comes every 1000 us. The minimum inter-arrival time is 900 us, not 1000: with MIT == period a release that is late
+  // once (the first one, or after bus jitter) defers every following release by the same amount for ever, because a release is never
+  // allowed earlier than the last one + MIT. With 900 us the lag shrinks by 100 us per frame and disappears (found on Windows, where
+  // the lag was one full sub-step: 845 us instead of 595 us). 270/900 keeps the utilisation of ctrl at 0.3.
+  rtk::TaskSpec c;                                  // sporadic: released by the receive interrupt
+  c.period_us = 900; c.deadline_us = 900; c.budget_us = 270; c.sporadic = true; c.crit = rtk::Criticality::Hi;
   c.entry = &ctrl_entry; c.stack_base = g_stack[0]; c.stack_words = 384;
   rtk::TaskSpec a;  a.period_us = 2500;  a.deadline_us = 2500;  a.budget_us = 450;  a.entry = &load_a;    a.stack_base = g_stack[1]; a.stack_words = 384;
   rtk::TaskSpec b;  b.period_us = 4000;  b.deadline_us = 4000;  b.budget_us = 1000; b.entry = &load_b;    b.stack_base = g_stack[2]; b.stack_words = 384;

@@ -1,16 +1,19 @@
 // Hardware-independent kernel types (NFR-5, NFR-6): C++17, no exceptions, no RTTI, no heap, no STL.
 #pragma once
 #include <cstddef>
-#include <cstdint>
+#include <cstdint> // standard data types
 
+// This avoids naming conflicts with other libraries
 namespace rtk {
 
 constexpr size_t kMaxTasks = 8;
 constexpr size_t kMaxResources = 4;
 constexpr size_t kMaxLocks = 8;        // depth of the SRP ceiling stack
+
 #ifndef KERNEL_TRACE_CAP
 #define KERNEL_TRACE_CAP 1024
 #endif
+// ring buffer of scheduling events
 constexpr size_t kTraceCap = KERNEL_TRACE_CAP;
 constexpr size_t kMissLogCap = 64;
 constexpr size_t kFaultLogCap = 32;
@@ -20,7 +23,7 @@ constexpr uint64_t kNever = UINT64_MAX;
 
 // Dead MUST stay 1: the PendSV assembly compares the state word with the constant 1 (STATE_DEAD).
 enum class State : uint32_t { Waiting = 0, Dead = 1, Ready = 2, Running = 3 };
-enum class Criticality : uint8_t { Lo = 0, Hi = 1 };
+enum class Criticality : uint8_t { Lo = 0, Hi = 1 }; // in cases of time faults what to do
 enum class MissPolicy : uint8_t { Continue = 0, SkipNext = 1, Abort = 2 };
 enum class Policy : uint8_t { Edf = 0, Rm = 1 };
 enum class Mode : uint8_t { Normal = 0, Degraded = 1 };
@@ -41,6 +44,7 @@ enum class Err : int {
 constexpr uint8_t kFaultHiDeadlineMiss = 3;
 constexpr uint8_t kFaultHiBudgetOverrun = 5;
 
+// describes the task's predefined requirements and configuration.
 struct TaskSpec {
   uint32_t period_us = 0;             // period, or the minimum inter-arrival time of a sporadic task
   uint32_t deadline_us = 0;           // relative deadline D <= period
@@ -56,15 +60,16 @@ struct TaskSpec {
   uint32_t control = 0;               // 0 = privileged, 1 = unprivileged in thread mode
 };
 
+// contains a copy of TaskSpec plus runtime information about the task and its current job
 struct Tcb {
   uint32_t sp = 0;                    // offset 0: MUST be first, the context-switch assembly relies on it
   State state = State::Waiting;       // offset 4
-  uint32_t control = 0;               // offset 8
+  uint32_t control = 0;               // offset 8 (privileged or unprivileged)
   uint8_t id = 0;
   Level level = 0;
   bool started = false;               // the current job has been dispatched at least once
   bool deadline_checked = false;      // the deadline of the current job has been examined
-  bool overrun_reported = false;
+  bool overrun_reported = false;      // Has its budget overrun already been reported?
   bool skip_next = false;             // MissPolicy::SkipNext: drop the next release
   bool restart_pending = false;       // the job was aborted: the port rebuilds the stack frame before the next dispatch
   uint32_t job_no = 0;                // number of jobs released so far; the current job's number
