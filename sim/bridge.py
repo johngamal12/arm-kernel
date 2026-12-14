@@ -234,6 +234,14 @@ def _progress(done, total):
         print(f"  {done}/{total} plant steps", flush=True)
 
 
+def build_plant(args, cfg):
+    """The Python cart-pole (default) or the same cart-pole simulated by a running CoppeliaSim (ZeroMQ remote API, lock-step)."""
+    if args.plant == "python":
+        return None                                  # Bridge builds its own CartPole
+    from sim.plants.coppelia import CoppeliaCartPole
+    return CoppeliaCartPole(cfg.plant, host=args.coppelia_host, port=args.coppelia_port)
+
+
 def build_ecu(args):
     if args.ecu == "python":
         from sim.pyecu import PythonEcu
@@ -255,6 +263,9 @@ def main(argv=None):
     ap.add_argument("--background", action="store_true", help="add the background CAN frames")
     ap.add_argument("--counter-every", type=int, default=1, help="check the frame counter every N sub-steps")
     ap.add_argument("--no-lockstep", action="store_true", help="step Renode with 'emulation RunFor' per sub-step (slow: ratio 90 to 140) instead of the gateway's lock-step ticks")
+    ap.add_argument("--plant", choices=("python", "coppelia"), default="python", help="physics: the Python model or a running CoppeliaSim")
+    ap.add_argument("--coppelia-host", default="localhost")
+    ap.add_argument("--coppelia-port", type=int, default=23000, help="ZeroMQ remote API port of CoppeliaSim (default 23000)")
     ap.add_argument("--kernel", type=int, default=None, metavar="DEMO", help="run the kernel variant of the firmware (3 = control loop under the kernel, Phase 4)")
     ap.add_argument("--warmup-samples", type=int, default=0, help="the first N samples may exceed the ECU answer limit (kernel start-up)")
     ap.add_argument("--max-ecu-us", type=int, default=0, help="allowed ECU answer time in us (default: one sub-step)")
@@ -266,12 +277,15 @@ def main(argv=None):
     hashes, ok = [], True
     for i in range(a.repeat):
         out = Path(a.out) / f"run{i + 1}" if a.repeat > 1 else Path(a.out)
-        print(f"run {i + 1}/{a.repeat}: {a.seconds:g} s emulated, seed {a.seed}, sub-step {a.substep} us, ecu = {a.ecu}", flush=True)
+        print(f"run {i + 1}/{a.repeat}: {a.seconds:g} s emulated, seed {a.seed}, sub-step {a.substep} us, ecu = {a.ecu}, plant = {a.plant}", flush=True)
         ecu = build_ecu(a)
+        plant = build_plant(a, cfg)
         try:
-            res = Bridge(ecu, cfg).run(progress=_progress)
+            res = Bridge(ecu, cfg, plant=plant).run(progress=_progress)
         finally:
             ecu.close()
+            if plant is not None:
+                plant.close()
         problems = check_delays(res)
         hashes.append(res.write(out))
         s = res.summary
