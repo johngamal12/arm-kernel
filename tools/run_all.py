@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One command per phase, any OS:   python tools/run_all.py phase0|can|p2|p4|p5 [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
+"""One command per phase, any OS:   python tools/run_all.py phase0|can|p2|p4|p5|all [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
 Replaces tools/run_all.sh (bash). Run it from anywhere; it works from the repository root."""
 import argparse, shutil, subprocess, sys
 from pathlib import Path
@@ -115,9 +115,25 @@ def p5(a):
     sh(base + ["--out", str(ROOT / "build" / "phase5_nompu")] + tools)
 
 
+def all_phases(a):
+    """Everything that does not need the CAN probe firmware or CoppeliaSim, in one go: the Python tests of the tools, then Phase 2 (kernel on the M7),
+    Phase 4 (closed loop under the kernel) and Phase 5 (memory protection). Builds once. Stops at the first failure."""
+    print("== python tests of the tools (adapter, renderer, bridge checks)")
+    sh([sys.executable, "-m", "pytest", "-q"])
+    print("== phase 2")
+    p2(a)
+    rest = argparse.Namespace(**vars(a))
+    rest.skip_build = True                                    # p2 has just built the firmware
+    print("== phase 4")
+    p4(rest)
+    print("== phase 5")
+    p5(rest)
+    print("\nALL PHASES PASSED: tests, Phase 2 (FPU, EDF order), Phase 4 (closed loop, deterministic), Phase 5 (MPU fault recovery)")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can", "p2", "p4", "p5"])
+    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can", "p2", "p4", "p5", "all"])
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--renode")
     ap.add_argument("--nm")
@@ -125,7 +141,7 @@ def main():
     ap.add_argument("--write-evidence", action="store_true")
     ap.add_argument("--seconds", type=float, default=20.0, help="p4/p5: emulated seconds per run (default 20)")
     a = ap.parse_args()
-    {"phase0": phase0, "can": can, "p2": p2, "p4": p4, "p5": p5}[a.phase](a)
+    {"phase0": phase0, "can": can, "p2": p2, "p4": p4, "p5": p5, "all": all_phases}[a.phase](a)
 
 
 if __name__ == "__main__":
