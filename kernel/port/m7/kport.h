@@ -10,16 +10,23 @@ extern "C" {
 
 /* Where the run selector lives. Anything but the magic value means "no kernel": main() keeps its Phase 1 behaviour.
  * The Renode check scripts write it after loading the ELF (RAM at reset is zero in Renode, random on real silicon).
- *   0xD3A0 0000 | demo | (NOFP ? 0x100 : 0)       demo: 1 FPU test, 2 EDF order, 3 control task (Phase 4) */
+ *   0xD3A0 0000 | demo | flags        demo: 1 FPU test, 2 EDF order, 3 control task (Phase 4)
+ *   flags: 0x100 NOFP (negative control), 0x200 MPU (unprivileged load tasks, one MPU region set per task),
+ *          0x400 INJECT (demo 3: the load task B makes an illegal access every second, from its 50th job on) */
 #define KPORT_SELECT_ADDR   0x24000000u
 #define KPORT_SELECT_MAGIC  0xD3A00000u
 #define KPORT_SELECT_NOFP   0x00000100u
+#define KPORT_SELECT_MPU    0x00000200u
+#define KPORT_SELECT_INJECT 0x00000400u
 
 /* RAM that the kernel variants use lives in AXI SRAM, NOT in .bss: the start-up code zeroes .bss word by word, and the 32 KB of
  * kernel state and task stacks would delay the boot by about 400 us of emulated time in every Phase 1 run (the bridge's first
  * sensor frame, injected 250 us after reset, would then reach a CAN controller that is not started yet and be lost). */
 #define KPORT_KERNEL_ADDR   0x24000100u      /* the rtk::Kernel object (about 20 KB), constructed by kport_boot() */
-#define KPORT_STACKS_ADDR   0x24008000u      /* task stacks of the demos: 8 x 384 words */
+#define KPORT_TASKDATA_ADDR 0x24007800u      /* 1 KB the unprivileged demo tasks may write (MPU region 1): their counters */
+#define KPORT_CANARY_ADDR   0x24007F00u      /* a word no task owns: the rogue task's second target */
+#define KPORT_STACKS_ADDR   0x24008000u      /* task stacks of the demos: 8 x 512 words, each 2 KB aligned to 2 KB (one MPU region each) */
+#define KPORT_STACK_WORDS   512u
 
 /* CPU clock the DWT cycle counter runs at; the kernel's microseconds are cycles / KPORT_CPU_MHZ (Phase 0: 64 MHz). */
 #ifndef KPORT_CPU_MHZ

@@ -7,6 +7,8 @@
 
 namespace rtk {
 
+constexpr uint8_t kFaultMemory = 1;   // fault code 0x1 of the 0x700 frame: the MPU stopped the running job (MemManage), reported by the port
+
 struct ResourceUser {
   uint8_t task;
   uint32_t cs_us;          // the longest critical section this task spends holding the resource
@@ -39,6 +41,7 @@ class Kernel {
   // ---- events. Each may change who should run: afterwards call take_resched() and, if true, pend PendSV. ----
   void advance(uint64_t now);                       // releases, deadline checks, budget expiry that are due at or before now
   Err release_from_isr(uint8_t task, uint64_t now); // sporadic release; too early a request is deferred, never lost
+  Err fault_current(uint8_t code, uint64_t now);    // the port caught a fault in the running job (MPU): log it, abort the job, restart it at its next release
   Err task_done(uint64_t now);                      // the running job has finished (KRN: job_done)
   Err srp_lock(uint8_t res, uint64_t now);          // never blocks (KRN-7)
   Err srp_unlock(uint8_t res, uint64_t now);

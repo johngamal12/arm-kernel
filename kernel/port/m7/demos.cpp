@@ -12,7 +12,7 @@
 
 namespace {
 
-uint32_t (&g_stack)[8][384] = *reinterpret_cast<uint32_t (*)[8][384]>(KPORT_STACKS_ADDR);   // AXI SRAM, see kport.h
+uint32_t (&g_stack)[8][KPORT_STACK_WORDS] = *reinterpret_cast<uint32_t (*)[8][KPORT_STACK_WORDS]>(KPORT_STACKS_ADDR);   // AXI SRAM, see kport.h
 
 // Busy work by instruction count: the loop is two instructions per round, Renode runs one instruction per CPU cycle (64 MIPS).
 inline void spin_us(uint32_t us) {
@@ -95,10 +95,10 @@ void fpu_task_b() {          // short job every millisecond, with different regi
 bool setup_fpu(rtk::Kernel& k) {
   rtk::TaskSpec a;   // A: 8 ms period, up to 4.5 ms of CPU
   a.period_us = 8000; a.deadline_us = 8000; a.budget_us = 4500; a.entry = &fpu_task_a;
-  a.stack_base = g_stack[0]; a.stack_words = 384;
+  a.stack_base = g_stack[0]; a.stack_words = KPORT_STACK_WORDS;
   rtk::TaskSpec b;   // B: 1 ms period, shorter deadline than A at every instant it competes: it preempts A
   b.period_us = 1000; b.deadline_us = 1000; b.budget_us = 300; b.entry = &fpu_task_b;
-  b.stack_base = g_stack[1]; b.stack_words = 384;
+  b.stack_base = g_stack[1]; b.stack_words = KPORT_STACK_WORDS;
   return k.create_task(a) >= 0 && k.create_task(b) >= 0;
 }
 
@@ -135,13 +135,26 @@ bool setup_edf(rtk::Kernel& k) {
   for (int i = 0; i < 3; ++i) {
     rtk::TaskSpec s;
     s.period_us = set[i].p; s.deadline_us = set[i].d; s.budget_us = set[i].c; s.entry = set[i].f;
-    s.stack_base = g_stack[2 + i]; s.stack_words = 384;
+    s.stack_base = g_stack[2 + i]; s.stack_words = KPORT_STACK_WORDS;
     if (k.create_task(s) < 0) return false;
   }
   g_ed_t0 = static_cast<uint32_t>(kport_now_us());
   return true;
 }
 
+
+__asm__(".global g_k_loadA_jobs\n .set g_k_loadA_jobs, 0x24007800\n"
+        ".global g_k_loadB_jobs\n .set g_k_loadB_jobs, 0x24007804\n"
+        ".global g_k_tlm_jobs\n   .set g_k_tlm_jobs,   0x24007808\n"
+        ".global g_k_shared\n     .set g_k_shared,     0x2400780c\n"
+        ".global g_k_srp_errors\n .set g_k_srp_errors, 0x24007810\n"
+        ".global g_k_loadB_seq\n  .set g_k_loadB_seq,  0x24007814\n"
+        ".global g_k_inject\n     .set g_k_inject,     0x24007818\n"
+        ".global g_k_canary_free\n  .set g_k_canary_free,  0x24007F00\n"
+        ".global g_k_canary_stack\n .set g_k_canary_stack, 0x24008000\n");
+static_assert(KPORT_TASKDATA_ADDR == 0x24007800u && KPORT_CANARY_ADDR == 0x24007F00u && KPORT_STACKS_ADDR == 0x24008000u,
+              "the absolute symbols above must follow kport.h");
+constexpr uint32_t kCanaryFree = 0xC0FFEE01u, kCanaryStack = 0xC0FFEE02u;
 
 // ------------------------------------------------------------------------------------------------ demo 3: control loop
 // The roadmap's nominal task set (section 5.4): ctrl 1 ms (HI, released by the CAN receive interrupt), loadA 2.5 ms, loadB 4 ms,
@@ -150,13 +163,20 @@ enum { kCtrl = 0, kLoadA = 1, kLoadB = 2, kTlm = 3 };
 extern "C" {
 volatile uint32_t g_k_ctrl_jobs = 0;
 volatile uint32_t g_k_isr_filtered = 0;            // frames the receive ISR threw away (not 0x100)
-volatile uint32_t g_k_shared = 0;                  // the data of resource 0
-volatile uint32_t g_k_srp_errors = 0;              // lock or unlock refused by the kernel (KRN-7)
 volatile uint32_t g_k_misses[4];                   // deadline misses per task, as counted by the kernel
 volatile uint32_t g_k_miss_total = 0;              // their sum (the bridge reads single words)
 volatile uint32_t g_k_aborted_total = 0;           // jobs the kernel aborted (budget overrun, miss policy)
 volatile uint32_t g_k_dropped_total = 0;           // releases that were skipped
-volatile uint32_t g_k_loadA_jobs = 0, g_k_loadB_jobs = 0, g_k_tlm_jobs = 0;
+
+// Data the unprivileged tasks write lives in one 1 KB block of AXI SRAM (MPU region 1), not in .bss: a task can then change its own counters
+// but not the kernel's, the port's or the controller's variables. The symbols are absolute so that the check scripts can still find them.
+extern volatile uint32_t g_k_loadA_jobs, g_k_loadB_jobs, g_k_tlm_jobs;
+extern volatile uint32_t g_k_shared;               // the data of resource 0
+extern volatile uint32_t g_k_srp_errors;           // lock or unlock refused by the kernel (KRN-7)
+extern volatile uint32_t g_k_loadB_seq;            // jobs of load B started (aborted ones included)
+extern volatile uint32_t g_k_inject;               // 1: load B misbehaves (selector flag INJECT)
+extern volatile uint32_t g_k_canary_free;          // 0x24007F00: owned by nobody
+extern volatile uint32_t g_k_canary_stack;         // the lowest word of the control task's stack
 }
 
 inline void note_misses() {
@@ -181,7 +201,24 @@ void ctrl_entry() {
   }
 }
 void load_a() { for (;;) { spin_us(300);  ++g_k_loadA_jobs; kport_job_done(); } }
-void load_b() { for (;;) { spin_us(800);  ++g_k_loadB_jobs; kport_job_done(); } }
+// Load B is the task that goes wrong when the INJECT flag is set: from its 50th job on, every 250th job (once a second) it touches memory
+// that is not its own, in turn: another task's stack, a word nobody owns, a peripheral register. With the MPU on (unprivileged task) the
+// access faults: the kernel kills this job and restarts the task at its next release; with the MPU off the write simply happens.
+void load_b() {
+  for (;;) {
+    const uint32_t n = ++g_k_loadB_seq;
+    if (g_k_inject && n >= 50 && (n - 50) % 250 == 0) {
+      switch (((n - 50) / 250) % 3) {
+        case 0: g_k_canary_stack = 0xBAD0BAD0u; break;
+        case 1: g_k_canary_free = 0xBAD1BAD1u; break;
+        default: *reinterpret_cast<volatile uint32_t*>(0x40011028u) = 'X'; break;       // USART1 TDR
+      }
+    }
+    spin_us(800);
+    ++g_k_loadB_jobs;
+    kport_job_done();
+  }
+}
 void tlm_entry() {
   for (;;) {
     spin_us(50);
@@ -206,10 +243,16 @@ bool setup_control(rtk::Kernel& k) {
   // the lag was one full sub-step: 845 us instead of 595 us). 270/900 keeps the utilisation of ctrl at 0.3.
   rtk::TaskSpec c;                                  // sporadic: released by the receive interrupt
   c.period_us = 900; c.deadline_us = 900; c.budget_us = 270; c.sporadic = true; c.crit = rtk::Criticality::Hi;
-  c.entry = &ctrl_entry; c.stack_base = g_stack[0]; c.stack_words = 384;
-  rtk::TaskSpec a;  a.period_us = 2500;  a.deadline_us = 2500;  a.budget_us = 450;  a.entry = &load_a;    a.stack_base = g_stack[1]; a.stack_words = 384;
-  rtk::TaskSpec b;  b.period_us = 4000;  b.deadline_us = 4000;  b.budget_us = 1000; b.entry = &load_b;    b.stack_base = g_stack[2]; b.stack_words = 384;
-  rtk::TaskSpec t;  t.period_us = 10000; t.deadline_us = 10000; t.budget_us = 2300; t.entry = &tlm_entry; t.stack_base = g_stack[3]; t.stack_words = 384;
+  c.entry = &ctrl_entry; c.stack_base = g_stack[0]; c.stack_words = KPORT_STACK_WORDS;
+  rtk::TaskSpec a;  a.period_us = 2500;  a.deadline_us = 2500;  a.budget_us = 450;  a.entry = &load_a;    a.stack_base = g_stack[1]; a.stack_words = KPORT_STACK_WORDS;
+  rtk::TaskSpec b;  b.period_us = 4000;  b.deadline_us = 4000;  b.budget_us = 1000; b.entry = &load_b;    b.stack_base = g_stack[2]; b.stack_words = KPORT_STACK_WORDS;
+  rtk::TaskSpec t;  t.period_us = 10000; t.deadline_us = 10000; t.budget_us = 2300; t.entry = &tlm_entry; t.stack_base = g_stack[3]; t.stack_words = KPORT_STACK_WORDS;
+  const bool mpu = (g_port_flags & KPORT_SELECT_MPU) != 0;     // the load tasks drop to unprivileged mode; ctrl stays privileged (it owns the CAN peripheral)
+  if (mpu) { a.control = 1; b.control = 1; t.control = 1; }
+  for (uint32_t off = 0; off < 0x400; off += 4) *reinterpret_cast<volatile uint32_t*>(KPORT_TASKDATA_ADDR + off) = 0;   // AXI SRAM is not zeroed at start-up
+  g_k_inject = (g_port_flags & KPORT_SELECT_INJECT) ? 1u : 0u;
+  g_k_canary_free = kCanaryFree;
+  g_k_canary_stack = kCanaryStack;
   if (k.create_task(c) != kCtrl || k.create_task(a) != kLoadA || k.create_task(b) != kLoadB || k.create_task(t) != kTlm) return false;
   const rtk::ResourceUser users[2] = {{kCtrl, 20}, {kTlm, 150}};
   if (k.create_resource(users, 2) < 0) return false;

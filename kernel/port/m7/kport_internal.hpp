@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "kernel/kernel.hpp"
 
+extern "C" volatile uint32_t g_port_flags;     // the selector word of this run
+
 namespace kport {
 extern rtk::Kernel& kernel;            // lives at KPORT_KERNEL_ADDR, constructed by kport_boot()
 

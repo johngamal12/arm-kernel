@@ -100,6 +100,9 @@ void HardFault_Handler(void)
 /**
   * @brief This function handles Memory management fault.
   */
+#ifdef KERNEL_PORT
+#define MemManage_Handler MemManage_Handler_phase0   /* the kernel port owns MemManage_Handler (kernel/port/m7/port.cpp) and falls back to this one */
+#endif
 void MemManage_Handler(void)
 {
   /* USER CODE BEGIN MemoryManagement_IRQn 0 */

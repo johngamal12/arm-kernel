@@ -254,8 +254,7 @@ void Kernel::do_release(uint8_t i, uint64_t nominal) {
   t.started = false;
   t.deadline_checked = false;
   t.overrun_reported = false;
-  t.restart_pending = false;
-  t.last_release = nominal;
+  t.last_release = nominal;                     // (restart_pending stays: an aborted job must restart from the entry function even if the next release comes first)
   t.state = State::Ready;
   trace(Ev::Release, i, t.job_no, 0, nominal);
   resched_ = true;
@@ -348,6 +347,20 @@ void Kernel::enter_degraded(uint64_t t) {
 void Kernel::violation(uint8_t task, uint16_t what, uint64_t t) {
   ++violations_;
   trace(Ev::Fault, task, 0, static_cast<uint16_t>(100 + what), t);
+}
+
+// A fault in the running job (the MPU refused an access): the job is killed, its locks are given back, and it starts again from its entry
+// point at its next release. A fault in a HI job also degrades the system (the LO load is shed, like a HI budget overrun). One bad task
+// never stops the others: nothing else is touched.
+Err Kernel::fault_current(uint8_t code, uint64_t now) {
+  if (!started_) return Err::NotStarted;
+  if (current_ < 0) { violation(0xFF, 2, now); return Err::Violation; }
+  account(now);
+  const uint8_t i = static_cast<uint8_t>(current_);
+  raise_fault(code, i, now);
+  if (tcb_[i].spec.crit == Criticality::Hi) enter_degraded(now);
+  abort_job(i, now);
+  return Err::Ok;
 }
 
 Err Kernel::task_done(uint64_t now) {

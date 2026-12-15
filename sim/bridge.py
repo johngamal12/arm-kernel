@@ -247,7 +247,45 @@ def build_ecu(args):
         from sim.pyecu import PythonEcu
         return PythonEcu()
     from sim.renode_ecu import RenodeEcu
-    return RenodeEcu(args.renode, args.nm, lockstep=not args.no_lockstep, kernel=args.kernel)
+    from sim.renode_ecu import KERNEL_FLAG_INJECT, KERNEL_FLAG_MPU
+    flags = (KERNEL_FLAG_MPU if args.mpu else 0) | (KERNEL_FLAG_INJECT if args.inject_faults else 0)
+    return RenodeEcu(args.renode, args.nm, lockstep=not args.no_lockstep, kernel=args.kernel, flags=flags)
+
+
+def check_kernel(diag, args):
+    """Phase 4/5: what the kernel's own counters must say at the end of a kernel run. Returns (problems, one-line summary)."""
+    if args.kernel is None or not diag:
+        return [], None
+    d = {k: diag.get(k) for k in ("k_miss_total", "k_aborted_total", "k_dropped_total", "port_mm_count", "k_loadB_seq", "k_canary_free",
+                                  "k_canary_stack", "k_srp_errors", "k_ctrl_jobs", "k_loadA_jobs", "k_loadB_jobs", "k_tlm_jobs")}
+    problems = []
+    if d["k_miss_total"] != 0:
+        problems.append(f"{d['k_miss_total']} deadline misses")
+    if d["k_dropped_total"] != 0:
+        problems.append(f"{d['k_dropped_total']} jobs dropped")
+    if d["k_srp_errors"]:
+        problems.append(f"{d['k_srp_errors']} SRP errors")
+    faults = d["port_mm_count"] or 0
+    seq = d["k_loadB_seq"] or 0
+    attempts = len(range(50, seq + 1, 250)) if args.inject_faults else 0
+    if args.inject_faults:
+        if attempts < 3 and args.seconds >= 1.2:
+            problems.append(f"only {attempts} illegal accesses were attempted")
+        if args.mpu:
+            if faults != attempts:
+                problems.append(f"{faults} MemManage faults for {attempts} illegal accesses")
+            if (d["k_canary_free"], d["k_canary_stack"]) != (0xC0FFEE01, 0xC0FFEE02):
+                problems.append("a canary was overwritten: an illegal write got through the MPU")
+            if not faults - 1 <= (d["k_aborted_total"] or 0) <= faults:
+                problems.append(f"the kernel aborted {d['k_aborted_total']} jobs for {faults} faults")
+        else:
+            if faults or (d["k_canary_free"], d["k_canary_stack"]) == (0xC0FFEE01, 0xC0FFEE02):
+                problems.append("negative control: without the MPU the illegal writes must succeed (canaries overwritten, no fault)")
+    elif d["k_aborted_total"]:
+        problems.append(f"{d['k_aborted_total']} jobs aborted")
+    line = (f"kernel: ctrl jobs {d['k_ctrl_jobs']}, misses {d['k_miss_total']}, aborted {d['k_aborted_total']}, dropped {d['k_dropped_total']}"
+            + (f", illegal accesses {attempts}, MemManage faults {faults}, canaries {'intact' if (d['k_canary_free'], d['k_canary_stack']) == (0xC0FFEE01, 0xC0FFEE02) else 'OVERWRITTEN'}" if args.inject_faults else ""))
+    return problems, line
 
 
 def main(argv=None):
@@ -267,6 +305,8 @@ def main(argv=None):
     ap.add_argument("--coppelia-host", default="localhost")
     ap.add_argument("--coppelia-port", type=int, default=23000, help="ZeroMQ remote API port of CoppeliaSim (default 23000)")
     ap.add_argument("--kernel", type=int, default=None, metavar="DEMO", help="run the kernel variant of the firmware (3 = control loop under the kernel, Phase 4)")
+    ap.add_argument("--mpu", action="store_true", help="kernel run with memory protection: the load tasks run unprivileged (Phase 5)")
+    ap.add_argument("--inject-faults", action="store_true", help="kernel run: load B writes outside its memory once a second (with --mpu each write must fault, without it succeed)")
     ap.add_argument("--warmup-samples", type=int, default=0, help="the first N samples may exceed the ECU answer limit (kernel start-up)")
     ap.add_argument("--max-ecu-us", type=int, default=0, help="allowed ECU answer time in us (default: one sub-step)")
     ap.add_argument("--out", default="build/bridge", help="output folder (with --repeat: one sub-folder per run)")
@@ -295,11 +335,17 @@ def main(argv=None):
         print(f"  sense-to-actuation delay (us): {s['sense_to_actuation_us']}   [{'PASS' if not problems else 'FAIL'}: bus delay + at most one sub-step per direction]")
         for p in problems:
             print("   ", p)
+        kproblems, kline = check_kernel(s["ecu"], a)
+        if kline:
+            print(f"  {kline}   [{'PASS' if not kproblems else 'FAIL'}]")
+            for p in kproblems:
+                print("   ", p)
         if s["clock_audit"]:
             print(f"  clock audit {'PASS' if s['clock_audit']['ok'] else 'FAIL'}: {s['clock_audit']['detail']}")
         if s["ecu"]:
             print("  ecu counters:", s["ecu"])
         print(f"  wall clock {res.wall_s:.1f} s for {s['emulated_s']:g} s emulated (ratio {res.wall_s / s['emulated_s']:.1f}); files in {out}")
+        ok &= not kproblems
         ok &= s["ctl2_pass"] and not problems and (s["clock_audit"] is None or s["clock_audit"]["ok"]) \
             and s["checksum_errors"] == 0 and s["alive_errors"] == 0
     if a.repeat > 1:

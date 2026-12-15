@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One command per phase, any OS:   python tools/run_all.py phase0|can|p2|p4 [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
+"""One command per phase, any OS:   python tools/run_all.py phase0|can|p2|p4|p5 [--skip-build] [--renode PATH] [--nm PATH] [--ratio] [--write-evidence]
 Replaces tools/run_all.sh (bash). Run it from anywhere; it works from the repository root."""
 import argparse, shutil, subprocess, sys
 from pathlib import Path
@@ -88,17 +88,44 @@ def p4(a):
     sh(cmd)
 
 
+def p5(a):
+    """Phase 5: memory protection and fault recovery. Host tests (fault handling in the kernel), build, the on-target checks (MPU on:
+    every illegal write faults; MPU off: the negative control), then the whole closed loop twice with a misbehaving load task (the control
+    loop must not notice: CTL-2, delay, no misses; the output files must be byte-identical), and once without the MPU as the negative control."""
+    print("== kernel host tests")
+    sh([sys.executable, str(ROOT / "tools" / "run_host_tests.py")])
+    if not a.skip_build:
+        if not shutil.which("cmake"):
+            sys.exit("cmake not found; install CMake and Ninja or use --skip-build.")
+        sh(["cmake", "--preset", "Debug"])
+        sh(["cmake", "--build", "--preset", "Debug"])
+    tools = []
+    for flag in ("renode", "nm"):
+        v = getattr(a, flag)
+        if v:
+            tools += [f"--{flag}", v]
+    print("== memory protection on the M7 in Renode")
+    for what in ("mpu", "nompu"):
+        sh([sys.executable, str(ROOT / "tools" / "kernel_check.py"), what] + tools)
+    print("== closed loop, MPU on, load B writes outside its memory once a second")
+    base = [sys.executable, "-m", "sim.bridge", "--ecu", "renode", "--kernel", "3", "--background", "--warmup-samples", "3",
+            "--seconds", str(a.seconds), "--inject-faults"]
+    sh(base + ["--mpu", "--repeat", "2", "--out", str(ROOT / "build" / "phase5")] + tools)
+    print("== negative control: the same misbehaviour without the MPU")
+    sh(base + ["--out", str(ROOT / "build" / "phase5_nompu")] + tools)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can", "p2", "p4"])
+    ap.add_argument("phase", nargs="?", default="phase0", choices=["phase0", "can", "p2", "p4", "p5"])
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--renode")
     ap.add_argument("--nm")
     ap.add_argument("--ratio", action="store_true")
     ap.add_argument("--write-evidence", action="store_true")
-    ap.add_argument("--seconds", type=float, default=20.0, help="p4: emulated seconds per run (default 20)")
+    ap.add_argument("--seconds", type=float, default=20.0, help="p4/p5: emulated seconds per run (default 20)")
     a = ap.parse_args()
-    {"phase0": phase0, "can": can, "p2": p2, "p4": p4}[a.phase](a)
+    {"phase0": phase0, "can": can, "p2": p2, "p4": p4, "p5": p5}[a.phase](a)
 
 
 if __name__ == "__main__":

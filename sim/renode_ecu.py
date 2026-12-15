@@ -18,6 +18,7 @@ TICK_US = 100          # SysTick_Config(SystemCoreClock / 10000): one g_ticks pe
 
 
 SELECT_ADDR, SELECT_MAGIC = 0x24000000, 0xD3A00000       # kernel/port/m7/kport.h
+KERNEL_FLAG_MPU, KERNEL_FLAG_INJECT = 0x200, 0x400       # kernel/port/m7/kport.h: unprivileged tasks + MPU; load B misbehaves
 KERNEL_DEMO_CONTROL = 3                                  # the control loop under the kernel (Phase 4)
 
 
@@ -48,9 +49,10 @@ class RenodeEcu:
     REQUIRED = ("g_can_tx_count", "g_ticks")
     OPTIONAL = ("g_ref_rx_frames", "g_ref_rx_ignored", "g_ref_tx_errors",
                 "g_port_status", "g_port_switches", "g_k_ctrl_jobs", "g_k_srp_errors", "g_k_loadA_jobs", "g_k_loadB_jobs", "g_k_tlm_jobs",
-                "g_k_miss_total", "g_k_aborted_total", "g_k_dropped_total", "g_k_isr_filtered")
+                "g_k_miss_total", "g_k_aborted_total", "g_k_dropped_total", "g_k_isr_filtered",
+                "g_port_mm_count", "g_port_mm_task", "g_port_mm_addr", "g_k_loadB_seq", "g_k_canary_free", "g_k_canary_stack")
 
-    def __init__(self, renode_exe=None, nm_exe=None, elf=M7_ELF, log_name="bridge_renode.log", lockstep=True, kernel=None):
+    def __init__(self, renode_exe=None, nm_exe=None, elf=M7_ELF, log_name="bridge_renode.log", lockstep=True, kernel=None, flags=0):
         renode = p0.find_tool(renode_exe, "RENODE", ["renode", "renode.exe"], "Pass --renode C:\\renode\\renode.exe.")
         nm = p0.find_tool(nm_exe, "ARM_NM", ["arm-none-eabi-nm", "arm-none-eabi-nm.exe"], "Pass --nm or put the Arm toolchain on PATH.")
         syms = symbol_addresses(nm, elf, set(self.REQUIRED + self.OPTIONAL))
@@ -59,7 +61,7 @@ class RenodeEcu:
             p0.die(f"symbols {missing} not found in {Path(elf).name}: build the M7 with the P1.7 CAN probe (and apply tools/apply_ecu_ref.py).")
         self._syms = syms
         gw_port = free_port()
-        self.rn = Renode(renode, ROOT, setup_text(gw_port, None if kernel is None else SELECT_MAGIC | kernel), log_name=log_name)
+        self.rn = Renode(renode, ROOT, setup_text(gw_port, None if kernel is None else SELECT_MAGIC | kernel | flags), log_name=log_name)
         self.can = CanGatewayClient(gw_port)
         self.lockstep = lockstep
         self._period = None            # lock-step tick in us, fixed by the first run_for_us call

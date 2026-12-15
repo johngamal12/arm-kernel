@@ -22,6 +22,7 @@ struct TaskDef {
   uint32_t work = 0;                                    // execution time of each job (us), including its critical sections
   std::vector<Cs> cs;
   std::function<uint32_t(uint32_t job)> work_of;        // optional: work of job number n (1-based), for overrun tests
+  std::function<int64_t(uint32_t job)> fault_at;        // optional: progress (us) at which job n makes an illegal access (MPU fault); -1 = never
 };
 
 struct Scenario {
@@ -59,6 +60,7 @@ struct Ev { uint32_t progress; bool lock; uint8_t res; };
 struct Job {
   bool active = false;
   uint32_t job_no = 0, work = 0, progress = 0;
+  int64_t fault_at = -1;
   size_t next_ev = 0;
   std::vector<Ev> events;
 };
@@ -94,6 +96,7 @@ inline void bind_job(Ctx& c, const rtk::Tcb& tcb) {
   j.active = true;
   j.job_no = tcb.job_no;
   j.work = def.work_of ? def.work_of(tcb.job_no) : def.work;
+  j.fault_at = def.fault_at ? def.fault_at(tcb.job_no) : -1;
   for (const Cs& s : def.cs) {
     j.events.push_back({s.offset, true, s.res});
     j.events.push_back({s.offset + s.length, false, s.res});
@@ -112,7 +115,11 @@ inline void step_at(Ctx& c, uint64_t t, bool always) {
       const Ev& e = j.events[j.next_ev++];
       if (e.lock) k.srp_lock(e.res, t); else k.srp_unlock(e.res, t);
     }
-    if (j.progress == j.work) {
+    if (j.fault_at >= 0 && j.progress == static_cast<uint32_t>(j.fault_at)) {
+      j.fault_at = -1;
+      k.fault_current(rtk::kFaultMemory, t);                 // the on_abort hook ends the job and the segment
+    }
+    if (c.running >= 0 && j.progress == j.work) {
       const rtk::Tcb* tcb = k.task(static_cast<uint8_t>(c.running));
       const uint64_t resp = t - tcb->release_time;
       Stat& s = c.r->stats[c.running];
@@ -175,6 +182,7 @@ inline Result run(const Scenario& sc, Drive drive = Drive::Step, bool always_sch
         const detail::Job& j = c.jobs[c.running];
         uint32_t to_event = j.work - j.progress;
         if (j.next_ev < j.events.size()) to_event = std::min(to_event, j.events[j.next_ev].progress - j.progress);
+        if (j.fault_at >= 0 && static_cast<uint32_t>(j.fault_at) > j.progress) to_event = std::min(to_event, static_cast<uint32_t>(j.fault_at) - j.progress);
         local = t + to_event;
       }
       next = std::min({local, k.next_event_us(), sc.horizon_us});
