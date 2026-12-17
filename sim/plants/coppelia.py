@@ -22,7 +22,8 @@ from sim.plants.cartpole import CartPole, CartPoleConfig
 from sim.plants.base import PlantState
 from tools.lqr_design import G
 
-NAMES = ("rt_rail", "rt_slider", "rt_cart", "rt_hinge", "rt_pole")     # aliases of the objects this module creates
+NAMES = ("rt_rail", "rt_slider", "rt_cart", "rt_hinge", "rt_pole", "rt_target")     # aliases of the objects this module creates
+MARKER_Y, MARKER_Z, MARKER_H = -0.16, 0.25, 0.40       # the target post stands beside the cart (it is 0.20 m wide), 0.40 m tall
 
 
 def _num(v):
@@ -82,8 +83,9 @@ def remove_scene(sim):
         sim.removeObjects(mine)
 
 
-def build_scene(sim, cfg, log):
-    """Create the cart-pole in an empty or cleaned scene. The simulation must be stopped."""
+def build_scene(sim, cfg, log, marker=False):
+    """Create the cart-pole in an empty or cleaned scene. The simulation must be stopped.
+    marker: also an orange post (rt_target) that show runs move to where the controller is told to put the cart. It has no physics."""
     p = cfg.params
     pole_len = 2.0 * p.pole_com
     z_cart, z_hinge = 0.10, 0.15
@@ -131,14 +133,31 @@ def build_scene(sim, cfg, log):
         _try(log, "joint dynamic control mode free",
              lambda j=j: sim.setObjectInt32Param(j, sim.jointintparam_dynctrlmode, sim.jointdynctrl_free))
         _try(log, "joint motor off", lambda j=j: sim.setObjectInt32Param(j, sim.jointintparam_motor_enabled, 0))
-    return SceneHandles(rail=rail, slider=slider, cart=cart, hinge=hinge, pole=pole)
+    target = None
+    if marker:
+        target = _try(log, "target marker", _make_marker, sim)
+    return SceneHandles(rail=rail, slider=slider, cart=cart, hinge=hinge, pole=pole, target=target)
+
+
+def _make_marker(sim):
+    post = sim.createPrimitiveShape(sim.primitiveshape_cylinder, [0.025, 0.025, MARKER_H], 0)
+    sim.setObjectAlias(post, "rt_target")
+    sim.setObjectPosition(post, sim.handle_world, [0.0, MARKER_Y, MARKER_Z])
+    sim.setObjectInt32Param(post, sim.shapeintparam_static, 1)
+    sim.setObjectInt32Param(post, sim.shapeintparam_respondable, 0)
+    try:                                                          # the colour call differs between versions: a grey post is still a post
+        sim.setShapeColor(post, None, sim.colorcomponent_ambient_diffuse, [1.0, 0.55, 0.10])
+    except Exception:
+        pass
+    return post
 
 
 class CoppeliaCartPole(CartPole):
     """CartPole with CoppeliaSim integrating the equations of motion. `sim` may be passed in (tests); otherwise it connects."""
 
-    def __init__(self, config=CartPoleConfig(), sim=None, host="localhost", port=23000):
+    def __init__(self, config=CartPoleConfig(), sim=None, host="localhost", port=23000, marker=False):
         self._sim, self._client = sim, None
+        self._marker, self._target_calls, self._target_drawn = marker, 0, None
         self._host, self._port = host, port
         self._h = None
         self._running = False
@@ -173,7 +192,8 @@ class CoppeliaCartPole(CartPole):
         _try(self.setup_log, "gravity", sim.setArrayParam, sim.arrayparam_gravity, [0.0, 0.0, -G])
         _try(self.setup_log, "simulation time step", sim.setFloatParam, sim.floatparam_simulation_time_step, self.sim_dt)
         _try(self.setup_log, "realtime off", sim.setBoolParam, sim.boolparam_realtime_simulation, False)
-        self._h = build_scene(sim, self.cfg, self.setup_log)
+        self._h = build_scene(sim, self.cfg, self.setup_log, marker=self._marker)
+        self._target_calls, self._target_drawn = 0, 0.0
         sim.setJointPosition(self._h.hinge, self.cfg.theta0)           # the initial lean; the sign is checked by tools/coppelia_check.py
         sim.setStepping(True)
         sim.startSimulation()
@@ -205,6 +225,19 @@ class CoppeliaCartPole(CartPole):
             self._read()
         self.t += dt
         self._sense()
+
+    def set_target(self, x_ref):
+        """Show runs: move the orange post to the cart position the controller is being asked for. Drawing only (no physics), and only every
+        10th call, so it costs one extra remote call per 10 ms of simulated time. If the program refuses, the marker is dropped and the run goes on."""
+        self._target_calls += 1
+        if self._h is None or self._h.target is None or self._target_calls % 10 or abs(x_ref - self._target_drawn) < 5e-4:
+            return
+        try:
+            self._sim.setObjectPosition(self._h.target, self._sim.handle_world, [x_ref, MARKER_Y, MARKER_Z])
+            self._target_drawn = x_ref
+        except Exception as e:
+            self.setup_log.append(f"target marker move: {e}")
+            self._h.target = None
 
     def _read(self):
         sim, h = self._sim, self._h

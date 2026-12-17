@@ -24,10 +24,13 @@ py tools\render_animation.py build\phase4\run1\plant.csv --out build\phase4.mp4 
 
 For the demo: record the CoppeliaSim window with the screen recorder of your choice during a 20 s run, or use this renderer for the long runs.
 
-## What was and was not tested (2026-12-14)
+## What was and was not tested (updated 2026-12-16)
 
-- Tested: the adapter against a stand-in of the CoppeliaSim API (scene layout, joint axes and signs, force and friction bookkeeping, lock-step call
-  count, a whole bridge run, optional settings that a version rejects), the renderer, the connect timeout.
-- Not tested: the real program. The adapter was written from the CoppeliaSim API documentation without it at hand, so the first run of
-  `tools\coppelia_check.py` is the real test. Step 4 of the check (free-fall rate against the model) is the one that tells whether
-  mass, inertia and hinge position came out right.
+- Tested against a stand-in of the CoppeliaSim API (Linux, no CoppeliaSim needed): scene layout, joint axes and signs, force and friction bookkeeping, lock-step call count,
+  a whole bridge run, optional settings that a version rejects, the renderer, the connect timeout. These are the `sim/tests/test_coppelia_adapter.py` tests.
+- Tested with the real program (CoppeliaSim 4.10 on the Windows machine):
+  - `tools\coppelia_check.py`: all steps passed. Masses come out exact, the signs of force and angle are right, and the free-fall rate of the pole is 3.966 against 3.971 in the Python model
+    (step 4, the one that shows whether mass, inertia and hinge position are right), and the 5 s closed loop passes CTL-2.
+  - The full loop, kernel in Renode and plant in CoppeliaSim, 10 s of emulated time: CTL-2 pass, 9999 actuator frames. It took 137.6 s of wall clock (13.8 s per emulated second).
+- Not tested: CoppeliaSim together with `--mpu --inject-faults` (each half is tested, the combination is the dry run in [demo_runbook.md](demo_runbook.md)); other CoppeliaSim versions;
+  runs longer than 20 s with CoppeliaSim (use the Python plant and the recorded video for those).

@@ -30,6 +30,7 @@ from pathlib import Path
 from sim import can_codec as cc
 from sim.bus import Bus, Frame, LoadGenerator, LoadSpec
 from sim.plants.cartpole import CartPole, CartPoleConfig
+from sim.show import ShowProfile
 from tools.can_rta import default_message_set
 
 PUSH_N, PUSH_PERIOD_S, PUSH_LEN_S = 3.0, 3.0, 0.02       # same disturbance as sim/closed_loop.py
@@ -54,6 +55,7 @@ class BridgeConfig:
     warmup_samples: int = 0                # the first N samples are not held to the ECU answer limit (start-up lag of a kernel run)
     max_ecu_us: int = 0                    # 0: the ECU must answer within one sub-step; a kernel run may need more (its tick is 100 us)
     counter_every: int = 1                 # compare the frame counter every N sub-steps (cumulative, so nothing is missed)
+    show: bool = False                     # scripted pushes and a moving cart target (sim/show.py); replaces the periodic tap
     plant: CartPoleConfig = field(default_factory=CartPoleConfig)
 
     def __post_init__(self):
@@ -73,6 +75,7 @@ class BridgeResult:
     trace_rows: list
     faults: list
     wall_s: float = 0.0
+    show_rows: list = field(default_factory=list)      # only in show runs: (step, t_us, x_ref m, push N)
 
     FILES = ("bridge.csv", "delay.csv", "plant.csv", "can_trace.csv", "summary.json")
 
@@ -90,8 +93,14 @@ class BridgeResult:
                 w = csv.writer(f, lineterminator="\n")
                 w.writerow(header)
                 w.writerows(rows)
+        if self.show_rows:
+            with open(out / "show.csv", "w", encoding="utf-8", newline="\n") as f:
+                w = csv.writer(f, lineterminator="\n")
+                w.writerow(("step", "t_us", "x_ref_m", "push_N"))
+                w.writerows(self.show_rows)
         (out / "summary.json").write_text(json.dumps(self.summary, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        return {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in self.FILES}
+        names = self.FILES + (("show.csv",) if self.show_rows else ())
+        return {n: hashlib.sha256((out / n).read_bytes()).hexdigest() for n in names}
 
 
 def _f(v):
@@ -112,7 +121,8 @@ class Bridge:
         gen = None
         if cfg.background:
             gen = LoadGenerator([LoadSpec(m.can_id, m.period_us, m.dlc) for m in default_message_set() if 0x300 <= m.can_id <= 0x600], cfg.seed)
-        bridge_rows, delay_rows, plant_rows, faults = [], [], [], []
+        bridge_rows, delay_rows, plant_rows, faults, show_rows = [], [], [], [], []
+        profile = ShowProfile() if cfg.show else None
         pending = deque()                 # sensor frames handed to the ECU, waiting for their actuator frame
         st = {"u": 0.0, "t_renode": 0, "drained": 0, "no_new_force": 0, "unmatched": 0, "sub": 0}
         period = round(cfg.push_period_s * 1e6 / step_us)
@@ -147,8 +157,18 @@ class Bridge:
             t_plant = k * step_us
             if cfg.apply_at == "start":
                 collect(k, t_plant)
-            plant.set_disturbance(cfg.push_n if (cfg.push_n and k >= period and k % period < plen) else 0.0)
-            bus.submit(Frame(cc.ID_PLANT_STATE, cc.encode_0x100(plant.state())), t_plant, "bridge")
+            sensed = plant.state()
+            if profile:
+                x_ref, v_ref = profile.reference(t_plant)
+                push = profile.push(t_plant)
+                plant.set_disturbance(push)
+                if hasattr(plant, "set_target"):
+                    plant.set_target(x_ref)                                    # a marker in the CoppeliaSim scene, nothing else
+                sensed = replace(sensed, x=cc.quantise(sensed.x - x_ref, cc.SCALE_X), x_dot=cc.quantise(sensed.x_dot - v_ref, cc.SCALE_X_DOT))
+                show_rows.append((k, t_plant, _f(x_ref), _f(push)))
+            else:
+                plant.set_disturbance(cfg.push_n if (cfg.push_n and k >= period and k % period < plen) else 0.0)
+            bus.submit(Frame(cc.ID_PLANT_STATE, cc.encode_0x100(sensed)), t_plant, "bridge")
             if gen:
                 gen.release_until(bus, t_plant + step_us)
             for _ in range(n_sub):
@@ -207,8 +227,10 @@ class Bridge:
             "clock_audit": None if audit is None else {"ok": bool(audit[0]), "detail": audit[1]},
             "ecu": ecu.diagnostics(),
         }
+        if profile:
+            summary["show"] = profile.describe()
         trace = [(r.t_submit, r.t_start, r.t_end, f"{r.frame.can_id:#05x}", len(r.frame.data), r.frame.data.hex(), r.source) for r in bus.log]
-        return BridgeResult(cfg, summary, bridge_rows, delay_rows, plant_rows, trace, faults, time.perf_counter() - t0)
+        return BridgeResult(cfg, summary, bridge_rows, delay_rows, plant_rows, trace, faults, time.perf_counter() - t0, show_rows)
 
 
 def check_delays(result):
@@ -239,7 +261,7 @@ def build_plant(args, cfg):
     if args.plant == "python":
         return None                                  # Bridge builds its own CartPole
     from sim.plants.coppelia import CoppeliaCartPole
-    return CoppeliaCartPole(cfg.plant, host=args.coppelia_host, port=args.coppelia_port)
+    return CoppeliaCartPole(cfg.plant, host=args.coppelia_host, port=args.coppelia_port, marker=args.show)
 
 
 def build_ecu(args):
@@ -298,6 +320,7 @@ def main(argv=None):
     ap.add_argument("--substep", type=int, default=250, help="sub-step in us (default 250, P1.6)")
     ap.add_argument("--apply", choices=("start", "end"), default="start")
     ap.add_argument("--push", type=float, default=PUSH_N, help="push amplitude in N (0 = none)")
+    ap.add_argument("--show", action="store_true", help="scripted pushes both ways and a cart target that moves along the rail (sim/show.py); replaces the periodic tap")
     ap.add_argument("--background", action="store_true", help="add the background CAN frames")
     ap.add_argument("--counter-every", type=int, default=1, help="check the frame counter every N sub-steps")
     ap.add_argument("--no-lockstep", action="store_true", help="step Renode with 'emulation RunFor' per sub-step (slow: ratio 90 to 140) instead of the gateway's lock-step ticks")
@@ -313,7 +336,7 @@ def main(argv=None):
     ap.add_argument("--repeat", type=int, default=1, help="run N times with the same seed and compare the files (AC-5)")
     a = ap.parse_args(argv)
     cfg = BridgeConfig(seconds=a.seconds, seed=a.seed, substep_us=a.substep, apply_at=a.apply, push_n=a.push, max_ecu_us=a.max_ecu_us, warmup_samples=a.warmup_samples,
-                       background=a.background, counter_every=a.counter_every)
+                       background=a.background, counter_every=a.counter_every, show=a.show)
     hashes, ok = [], True
     for i in range(a.repeat):
         out = Path(a.out) / f"run{i + 1}" if a.repeat > 1 else Path(a.out)
